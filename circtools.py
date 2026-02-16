@@ -2,8 +2,8 @@
 """circRNA data processing and hotspot analysis CLI.
 
 This tool merges circRNA count records with annotation records by a shared line code
-(ID), computes a per-row circRNA count column, and aggregates gene-level statistics
-including hotspots and length metrics.
+(ID) or by row order, computes a per-row circRNA count column, and optionally
+aggregates gene-level statistics including hotspots and length metrics.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import csv
 import json
 import sys
 from collections import defaultdict
+from contextlib import ExitStack
 from dataclasses import dataclass
 from itertools import islice
 from pathlib import Path
@@ -48,8 +49,8 @@ class GeneAggregate:
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Merge circRNA counts with optional annotation by line code and "
-            "generate concise hotspot statistics."
+            "Merge circRNA counts with optional annotation and generate concise "
+            "output tables."
         )
     )
     parser.add_argument("--counts-file", required=True, help="Path to circRNA counts table")
@@ -67,6 +68,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--annotation-id-column",
         default=None,
         help="ID column name in the annotation file (default: same as --id-column)",
+    )
+    parser.add_argument(
+        "--annotation-match-mode",
+        choices=["id", "row", "none"],
+        default="id",
+        help=(
+            "Annotation merge mode: 'id' uses line-code lookup, 'row' uses same "
+            "line number in both files, 'none' disables annotation merge."
+        ),
     )
     parser.add_argument(
         "--gene-column",
@@ -98,7 +108,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--top-n",
         type=int,
         default=20,
-        help="Number of hotspot genes to keep in hotspots table",
+        help="Number of hotspot genes to keep in hotspots table (aggregation mode)",
+    )
+    parser.add_argument(
+        "--skip-aggregation",
+        action="store_true",
+        help="Skip gene-level aggregation outputs (gene_summary/hotspots).",
     )
     parser.add_argument(
         "--circ-count-column",
@@ -364,12 +379,23 @@ def process(args: argparse.Namespace) -> Dict[str, object]:
         raise ValueError("--chunk-size must be > 0")
 
     annotation_id_column = args.annotation_id_column or args.id_column
-    annotation_map, annotation_columns, duplicate_annotation_ids = load_annotation_map(
-        annotation_file=annotation_file,
-        annotation_delimiter=args.annotation_delimiter,
-        annotation_id_column=annotation_id_column,
-        gene_column=args.gene_column,
-    )
+    annotation_match_mode = args.annotation_match_mode
+    if annotation_match_mode in {"id", "row"} and annotation_file is None:
+        raise ValueError(
+            "--annotation-file is required when --annotation-match-mode is 'id' or 'row'"
+        )
+
+    annotation_map: Dict[str, Dict[str, str]] = {}
+    annotation_columns: List[str] = []
+    duplicate_annotation_ids = 0
+    annotation_reader: Optional[csv.DictReader] = None
+    if annotation_match_mode == "id":
+        annotation_map, annotation_columns, duplicate_annotation_ids = load_annotation_map(
+            annotation_file=annotation_file,
+            annotation_delimiter=args.annotation_delimiter,
+            annotation_id_column=annotation_id_column,
+            gene_column=args.gene_column,
+        )
 
     counts_delimiter = detect_delimiter(counts_file, args.delimiter)
 
@@ -380,12 +406,28 @@ def process(args: argparse.Namespace) -> Dict[str, object]:
     matched_rows = 0
     rows_without_id = 0
     inferred_count_columns: List[str] = []
+    output_fieldnames: List[str] = []
 
-    with counts_file.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter=counts_delimiter)
+    with ExitStack() as stack:
+        if annotation_match_mode == "row":
+            annotation_delimiter = detect_delimiter(annotation_file, args.annotation_delimiter)
+            annotation_handle = stack.enter_context(
+                annotation_file.open("r", encoding="utf-8", newline="")
+            )
+            annotation_reader = csv.DictReader(annotation_handle, delimiter=annotation_delimiter)
+            if not annotation_reader.fieldnames:
+                raise ValueError(f"Annotation file has no header: {annotation_file}")
+            annotation_columns = [
+                name for name in annotation_reader.fieldnames if name != annotation_id_column
+            ]
+
+        counts_handle = stack.enter_context(
+            counts_file.open("r", encoding="utf-8", newline="")
+        )
+        reader = csv.DictReader(counts_handle, delimiter=counts_delimiter)
         if not reader.fieldnames:
             raise ValueError(f"Counts file has no header: {counts_file}")
-        if args.id_column not in reader.fieldnames:
+        if annotation_match_mode == "id" and args.id_column not in reader.fieldnames:
             raise ValueError(
                 f"Counts ID column '{args.id_column}' not in counts header {reader.fieldnames}"
             )
@@ -436,13 +478,25 @@ def process(args: argparse.Namespace) -> Dict[str, object]:
             nonlocal total_rows, matched_rows, rows_without_id
             for row in rows:
                 total_rows += 1
-                row_id = row.get(args.id_column, "").strip()
-                ann = annotation_map.get(row_id, {}) if row_id else {}
-
-                if row_id and ann:
-                    matched_rows += 1
-                if not row_id:
-                    rows_without_id += 1
+                if annotation_match_mode == "id":
+                    row_id = row.get(args.id_column, "").strip()
+                    ann = annotation_map.get(row_id, {}) if row_id else {}
+                    if row_id and ann:
+                        matched_rows += 1
+                    if not row_id:
+                        rows_without_id += 1
+                elif annotation_match_mode == "row":
+                    raw_ann = next(annotation_reader, None) if annotation_reader else None
+                    if raw_ann is None:
+                        ann = {}
+                    else:
+                        matched_rows += 1
+                        ann = {
+                            column: str(raw_ann.get(column, "")).strip()
+                            for column in annotation_columns
+                        }
+                else:
+                    ann = {}
 
                 merged = dict(row)
                 for ann_column, out_column in annotation_output_map.items():
@@ -468,51 +522,60 @@ def process(args: argparse.Namespace) -> Dict[str, object]:
                     str(length_value) if length_value is not None else ""
                 )
 
-                gene_stats[gene].update(circrna_count=circrna_count, length_value=length_value)
+                if not args.skip_aggregation:
+                    gene_stats[gene].update(
+                        circrna_count=circrna_count, length_value=length_value
+                    )
                 merged_rows.append(merged)
 
         handle_rows(first_chunk)
         for chunk in iter_chunks(reader, args.chunk_size):
             handle_rows(chunk)
 
-    gene_summary_rows = build_gene_summary_rows(gene_stats)
-    hotspots_rows = gene_summary_rows[: max(0, args.top_n)]
+    gene_summary_rows: List[Dict[str, str]] = []
+    hotspots_rows: List[Dict[str, str]] = []
 
     write_table(merged_output, merged_rows, output_fieldnames)
-    write_table(
-        gene_summary_output,
-        gene_summary_rows,
-        [
-            "rank",
-            "gene",
-            "total_circrna_count",
-            "circrna_events",
-            "average_length",
-            "shortest_length",
-        ],
-    )
-    write_table(
-        hotspots_output,
-        hotspots_rows,
-        ["rank", "gene", "total_circrna_count", "circrna_events"],
-    )
+    if not args.skip_aggregation:
+        gene_summary_rows = build_gene_summary_rows(gene_stats)
+        hotspots_rows = gene_summary_rows[: max(0, args.top_n)]
+        write_table(
+            gene_summary_output,
+            gene_summary_rows,
+            [
+                "rank",
+                "gene",
+                "total_circrna_count",
+                "circrna_events",
+                "average_length",
+                "shortest_length",
+            ],
+        )
+        write_table(
+            hotspots_output,
+            hotspots_rows,
+            ["rank", "gene", "total_circrna_count", "circrna_events"],
+        )
 
     most_abundant_gene = gene_summary_rows[0]["gene"] if gene_summary_rows else None
     run_stats: Dict[str, object] = {
         "total_rows_processed": total_rows,
         "rows_with_matching_annotation": matched_rows,
         "rows_without_id": rows_without_id,
-        "annotation_rows_loaded": len(annotation_map),
+        "annotation_match_mode": annotation_match_mode,
+        "annotation_rows_loaded": len(annotation_map) if annotation_match_mode == "id" else None,
         "annotation_duplicate_ids_overwritten": duplicate_annotation_ids,
+        "aggregation_enabled": not args.skip_aggregation,
         "count_columns_used": inferred_count_columns,
         "most_abundant_gene": most_abundant_gene,
         "number_of_genes": len(gene_summary_rows),
         "outputs": {
             "merged": str(merged_output),
-            "gene_summary": str(gene_summary_output),
-            "hotspots": str(hotspots_output),
         },
     }
+    if not args.skip_aggregation:
+        run_stats["outputs"]["gene_summary"] = str(gene_summary_output)
+        run_stats["outputs"]["hotspots"] = str(hotspots_output)
     with run_stats_output.open("w", encoding="utf-8") as handle:
         json.dump(run_stats, handle, indent=2)
 
@@ -533,7 +596,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "[circtools] Matched annotation rows: "
         f"{run_stats['rows_with_matching_annotation']}"
     )
-    print(f"[circtools] Most abundant gene: {run_stats['most_abundant_gene']}")
+    print(f"[circtools] Annotation match mode: {run_stats['annotation_match_mode']}")
+    if run_stats["aggregation_enabled"]:
+        print(f"[circtools] Most abundant gene: {run_stats['most_abundant_gene']}")
+    else:
+        print("[circtools] Aggregation skipped.")
     print(f"[circtools] Count columns used: {', '.join(run_stats['count_columns_used'])}")
     return 0
 

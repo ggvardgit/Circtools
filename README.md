@@ -3,7 +3,7 @@
 `circtools.py` is a single-file CLI pipeline for:
 
 1. **Data processing/workflow**
-   - match two files by shared line code (ID),
+   - match two files by shared line code (ID), by row order, or disable annotation merge,
    - merge annotation (gene names) in memory with O(1) hash lookups,
    - process counts line-by-line in configurable chunks,
    - keep all merged rows in memory and add one `circrna_count` column.
@@ -37,6 +37,7 @@ Tab- or comma-delimited file with header, e.g.:
 
 - Must include the ID column (default: `circ_id`).
 - Count columns can be auto-inferred or passed explicitly.
+- ID column is only required when `--annotation-match-mode id` is used.
 
 ### 2) Annotation file (optional)
 
@@ -68,6 +69,24 @@ python3 circtools.py \
   --gene-column gene
 ```
 
+Disable cross-line (ID) checking and merge annotation by same row number:
+
+```bash
+python3 circtools.py \
+  --counts-file counts.tsv \
+  --annotation-file annotation.tsv \
+  --annotation-match-mode row
+```
+
+Use your own solution only (no annotation merge and no aggregation):
+
+```bash
+python3 circtools.py \
+  --counts-file counts.tsv \
+  --annotation-match-mode none \
+  --skip-aggregation
+```
+
 Run with explicit count columns and smaller chunk size:
 
 ```bash
@@ -89,7 +108,7 @@ python3 circtools.py --counts-file counts.tsv --id-column circ_id --gene-column 
 
 ## Outputs
 
-Default outputs:
+Default outputs (aggregation enabled):
 
 - `merged_circrna.tsv`
   - all input count columns
@@ -103,11 +122,16 @@ Default outputs:
 - `run_stats.json`
   - processing summary including most abundant gene and count columns used
 
+If `--skip-aggregation` is enabled:
+- only `merged_circrna.tsv` and `run_stats.json` are produced.
+
 ---
 
 ## Efficiency and memory notes
 
-- Matching is O(1) per row via dictionary lookup (`ID -> annotation row`).
+- `--annotation-match-mode id`: O(1) per row via dictionary lookup (`ID -> annotation row`).
+- `--annotation-match-mode row`: no ID lookup, annotation rows are read in lockstep.
+- `--annotation-match-mode none`: annotation merge is fully disabled.
 - Runtime is O(N) over counts rows.
 - `--chunk-size` controls how many rows are processed per round.
   - Increase for speed when memory is available.
