@@ -184,7 +184,7 @@ def shared_stop_and_end_points(data, output, verbose):
             continue
         ends = [e["end"] for e in entries]
         if len(set(ends)) > 1:
-            rows.append(("Shared_Start", chr_name, start_pos, "", len(entries)))
+            rows.append(("Shared_Start", chr_name, str(start_pos), "- (varies)", len(entries)))
 
     # Shared end, different start
     for (chr_name, end_pos), entries in same_end.items():
@@ -192,7 +192,7 @@ def shared_stop_and_end_points(data, output, verbose):
             continue
         starts = [e["start"] for e in entries]
         if len(set(starts)) > 1:
-            rows.append(("Shared_End", chr_name, "", end_pos, len(entries)))
+            rows.append(("Shared_End", chr_name, "- (varies)", str(end_pos), len(entries)))
 
     print("\nSHARED STOP AND END POINTS")
     print("Total events found:", len(rows))
@@ -500,18 +500,18 @@ def main():
 
     parser.add_argument(
         "input",
-        help="CircRNACount TSV file with columns: chr, start, end, then sample counts (uses: CircRNACount).",
+        help="CircRNACount TSV with columns chr, start, end, then sample counts (file: CircRNACount).",
     )
 
     parser.add_argument(
         "--hotspots",
         action="store_true",
-        help="Summarize circRNA counts per chromosome (uses: CircRNACount).",
+        help="Summarize circRNA counts per chromosome (file: CircRNACount).",
     )
     parser.add_argument(
         "--shared-points",
         action="store_true",
-        help="Find shared stop and end points (same chr+start or chr+end) (uses: CircRNACount).",
+        help="Find shared stop and end points (shared chr+start or chr+end) (file: CircRNACount).",
     )
     # Backward-compatible alias (kept simple)
     parser.add_argument(
@@ -522,51 +522,51 @@ def main():
     parser.add_argument(
         "--biomarkers",
         action="store_true",
-        help="List circRNAs present in only one sample (uses: CircRNACount).",
+        help="List circRNAs present in only one sample (file: CircRNACount).",
     )
     parser.add_argument(
         "--genestats",
         action="store_true",
-        help="Compute per-gene circRNA stats by overlap with annotation regions (uses: CircRNACount + annotation).",
+        help="Compute per-gene circRNA stats by overlap with gene annotation (files: CircRNACount + annotation).",
     )
     parser.add_argument(
         "--length_analysis",
         action="store_true",
-        help="Compute global circRNA length statistics (uses: CircRNACount).",
+        help="Compute global circRNA length statistics (file: CircRNACount).",
     )
     parser.add_argument(
         "--longest_per_gene",
         action="store_true",
-        help="Find the longest circRNA per gene by overlap with annotation regions (uses: CircRNACount + annotation).",
+        help="Find the longest circRNA per gene by overlap with gene annotation (files: CircRNACount + annotation).",
     )
     parser.add_argument(
         "--gene-counts",
         dest="gene_counts",
         action="store_true",
-        help="Count circRNAs per gene by line-matching with a CircCoordinates TSV (uses: CircRNACount + CircCoordinates).",
+        help="Count circRNAs per gene by line-matching with CircCoordinates (files: CircRNACount + CircCoordinates).",
     )
     parser.add_argument(
         "--read",
         action="store_true",
-        help="Print the CircRNACount file to the terminal (uses: CircRNACount).",
+        help="Print the input file to the terminal (file: CircRNACount).",
     )
 
     parser.add_argument(
         "-a",
         "--annotation",
         dest="gene_file",
-        help="Annotation TSV (chr, start, end, gene_name) or a CircCoordinates TSV for --gene-counts (uses: annotation/CircCoordinates).",
+        help="Gene annotation TSV (chr, start, end, gene_name) or CircCoordinates TSV for --gene-counts (file: annotation/CircCoordinates).",
     )
     parser.add_argument(
         "-o",
         "--output",
-        help="Write results to this TSV output file (uses: output path).",
+        help="Write results to this TSV output file (file: output TSV).",
     )
     parser.add_argument(
         "-v",
         "--verbose",
         action="store_true",
-        help="Print extra progress messages (uses: none).",
+        help="Print extra progress messages (file: none).",
     )
 
     args = parser.parse_args()
